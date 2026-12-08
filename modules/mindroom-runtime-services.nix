@@ -126,9 +126,14 @@ let
       # root/git instructions to the workspace AGENTS.md, and make the state dir
       # a git repo (committing only a freshly generated setup).
       preStart = ''
+        # Config init can leave pre-existing workspace files in place.
         fresh_init=0
-        if [ ! -f "${dir}/config.yaml" ]; then
+        if [ ! -e "${dir}/config.yaml" ] && [ ! -L "${dir}/config.yaml" ] \
+          && [ ! -e "${dir}/mindroom_data/agents" ] && [ ! -L "${dir}/mindroom_data/agents" ]; then
           fresh_init=1
+        fi
+
+        if [ ! -f "${dir}/config.yaml" ]; then
           had_env=0
           [ -e "${dir}/.env" ] && had_env=1
           ${mindroom-uv dir} config init --no-input \
@@ -151,9 +156,8 @@ let
           git -C "${dir}" init -b main
           git -C "${dir}" config user.name "MindRoom Agent"
           git -C "${dir}" config user.email "mindroom@localhost"
-          # Only commit what config init just generated. An existing state dir
-          # (upgrade) is left unstaged for the operator or agent to review, since
-          # an older config.yaml may hold literal keys.
+          # Leave restored or upgraded setups unstaged for review; pre-existing
+          # config or workspace files may contain secrets.
           if [ "$fresh_init" = 1 ]; then
             git -C "${dir}" add -- .gitignore config.yaml
             [ -d "${dir}/mindroom_data/agents" ] && git -C "${dir}" add -- mindroom_data/agents
