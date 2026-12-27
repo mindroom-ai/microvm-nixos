@@ -391,7 +391,7 @@ Checkouts with uncommitted local changes are never touched by updates.
 | `tuwunel` | Local Matrix homeserver (MindRoom Tuwunel fork, pinned release binary) | 8008 (loopback) |
 | `caddy` | HTTP reverse proxy / routing for the public hostnames | 80 |
 | `mindroom-chat-ui` | MindRoom Chat web client (built in-guest on first boot) | 8090 (all interfaces; not open in the guest firewall) |
-| `mindroom-lab` | MindRoom agent runtime — local homeserver (optional, default on) | 8765 (loopback; only Connections and OAuth callbacks are proxied) |
+| `mindroom-lab` | MindRoom agent runtime — local homeserver (optional, default on) | 8765 (loopback; only Connections and OAuth callbacks are proxied in lab-only mode) |
 | `mindroom-chat` | MindRoom agent runtime — hosted mindroom.chat (optional, default off) | 8766 (loopback; proxied by Caddy when enabled) |
 | `git-checkout-*` | Keep the MindRoom and MindRoom Chat checkouts at the pinned revisions | — |
 
@@ -428,15 +428,20 @@ When an agent offers `matrix_user`, select **Connect** in **Agents & tools** and
 The current pins provide the Connections portal but predate the Matrix account controls; those controls require a MindRoom and MindRoom Chat version that support them and an agent configured with `matrix_user`.
 
 Fresh template-based installs get a random key in `lab-runtime.env.age` because the `.env` from `mindroom config init` is removed on first boot.
-The lab unit defaults `MATRIX_PUBLIC_HOMESERVER` and `MINDROOM_PUBLIC_URL` to the HTTPS site origin and `MINDROOM_CONNECTIONS_ALLOWED_ORIGINS` to the HTTPS Chat origin; the agenix env files can override them.
+The lab unit defaults `MATRIX_PUBLIC_HOMESERVER` to the HTTPS site origin in both runtime modes.
+Only when the chat runtime is disabled does it default `MINDROOM_PUBLIC_URL` to the HTTPS site origin and `MINDROOM_CONNECTIONS_ALLOWED_ORIGINS` to the HTTPS Chat origin.
+The agenix env files can override these defaults.
 To opt in on an existing install, first plan to migrate or reconnect saved credentials and, if applicable, migrate the egress broker's CA key: enabling encryption makes existing plaintext records unreadable.
 If no key is set, generate a base64-encoded 32-byte random key (`head -c 32 /dev/urandom | base64`) directly into your secret workflow without logging it.
 Set `MINDROOM_CREDENTIALS_ENCRYPTION_KEY` in `hosts/mindroom/secrets/lab-runtime.env.age` with `nix shell .#ragenix -c ragenix --rules hosts/mindroom/secrets/secrets.nix --edit hosts/mindroom/secrets/lab-runtime.env.age` from the repo root, then apply the updated secret.
 Keep the original key if already configured, including when restoring ciphertext or rekeying `.age` files.
 
 The lab dashboard remains reachable locally or over an SSH tunnel to port 8765 without an API key; do not publicly forward that port.
-The public URL changes default OAuth return URLs to the site domain, so OAuth connections started from the tunneled dashboard can fail if the callback host no longer matches the browser's host or the return page is not exposed.
-The lab Connections portal is not served on the site domain when `chat.enable = true`: the chat runtime retains its catch-all on port 8766.
+With only the lab runtime enabled, OAuth authorize, reset, and success links on the site redirect to `http://localhost:8765` with their query intact, so they work only from a browser on the guest or through an SSH tunnel listening on local port 8765.
+Register `https://mindroom.lab.mindroom.chat/api/oauth/<provider>/callback` with the provider for new lab connections that use the public callback, and check any existing provider-specific redirect URI overrides.
+Because the TLS proxy sees link tokens in the query before redirecting, keep that proxy trusted and omit queries for these routes from its access logs and traces.
+With `chat.enable = true`, the chat runtime retains its catch-all on port 8766, so the site does not serve the lab Connections portal or lab OAuth routes.
+In this mode lab dashboard OAuth keeps its local default; do not override it to use the site domain for lab callbacks.
 
 ### Security Model and Hardening
 
@@ -458,7 +463,9 @@ Treat the VM as expendable, and do not put anything inside it that the agents mu
 Caddy binds **port 80 only**, and QEMU only forwards host loopback `127.0.0.1:8080 -> 80` and `127.0.0.1:2222 -> 22`.
 An external TLS-terminating reverse proxy (such as Traefik or Caddy on the host) owns the public certificates for `*.lab.mindroom.chat` and forwards plain HTTP to `127.0.0.1:8080`; the Matrix `.well-known` responses advertise `https://` URLs on that assumption.
 Preserve the public Host header and forward `/_matrix/*`, `/_tuwunel/*`, `/.well-known/openid-configuration`, `/.well-known/matrix/client`, and `/.well-known/matrix/server` on the site domain to Caddy.
-For lab Connections, also forward `/connections`, `/connections/*`, `/api/connections`, `/api/connections/*`, and `GET /api/oauth/<provider>/callback` to Caddy; do not expose other lab API routes or OAuth success pages.
+For lab Connections, also forward `/connections`, `/connections/*`, `/api/connections`, `/api/connections/*`, and `GET /api/oauth/<provider>/callback` to Caddy.
+Forward `GET` and `HEAD` for `/api/oauth/<provider>/authorize`, `/api/oauth/<provider>/reset`, and `/api/oauth/<provider>/success` to Caddy so it can redirect them to loopback without serving any dashboard content.
+Do not expose other lab API routes.
 The browser must reach the public HTTPS issuer for device approval.
 When the issuer matches `MATRIX_PUBLIC_HOMESERVER`, MindRoom versions that support this setting send device registration and polling requests to `MATRIX_HOMESERVER` on loopback.
 Versions with Matrix device login that predate this setting also need the lab runtime to reach the public HTTPS issuer.
@@ -470,7 +477,9 @@ Everything that runs is pinned in [hosts/mindroom/constants.nix](hosts/mindroom/
 The daily [update-pins](.github/workflows/update-pins.yml) GitHub workflow bumps all three to the latest upstream and pushes only after `nix flake check` passes; run [scripts/update-pins.sh](scripts/update-pins.sh) to do the same locally.
 
 Applying an update is `git pull`, `./runner/bin/microvm-shutdown`, `nix build --out-link runner "$REPO"`, and restarting detached with `setsid -f ./runner/bin/microvm-run > "$STATE_DIR/console.log" 2>&1 < /dev/null` (see [step 9](#9-stop-reboot-and-update)).
-On the next boot, clean checkouts move to the new pinned commits and a MindRoom Chat pin bump rebuilds the web UI automatically; checkouts with uncommitted local changes are left untouched.
+On the next boot, clean checkouts move to the new pinned commits and a MindRoom Chat pin bump rebuilds the web UI automatically.
+When the MindRoom checkout moves, its ignored `frontend/dist` is cleared so the runtime rebuilds it using Bun on startup.
+Checkouts with uncommitted local changes and their frontend assets are left untouched.
 
 ### Customization Points
 
