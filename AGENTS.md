@@ -428,7 +428,7 @@ When an agent offers `matrix_user`, select **Connect** in **Agents & tools** and
 The current pins provide the Connections portal but predate the Matrix account controls; those controls require a MindRoom and MindRoom Chat version that support them and an agent configured with `matrix_user`.
 
 Fresh template-based installs get a random key in `lab-runtime.env.age` because the `.env` from `mindroom config init` is removed on first boot.
-The lab unit defaults `MINDROOM_PUBLIC_URL` and `MINDROOM_CONNECTIONS_ALLOWED_ORIGINS` to the HTTPS site and Chat origins respectively; the agenix env files can override them.
+The lab unit defaults `MATRIX_PUBLIC_HOMESERVER` and `MINDROOM_PUBLIC_URL` to the HTTPS site origin and `MINDROOM_CONNECTIONS_ALLOWED_ORIGINS` to the HTTPS Chat origin; the agenix env files can override them.
 To opt in on an existing install, first plan to migrate or reconnect saved credentials and, if applicable, migrate the egress broker's CA key: enabling encryption makes existing plaintext records unreadable.
 If no key is set, generate a base64-encoded 32-byte random key (`head -c 32 /dev/urandom | base64`) directly into your secret workflow without logging it.
 Set `MINDROOM_CREDENTIALS_ENCRYPTION_KEY` in `hosts/mindroom/secrets/lab-runtime.env.age` with `nix shell .#ragenix -c ragenix --rules hosts/mindroom/secrets/secrets.nix --edit hosts/mindroom/secrets/lab-runtime.env.age` from the repo root, then apply the updated secret.
@@ -459,7 +459,9 @@ Caddy binds **port 80 only**, and QEMU only forwards host loopback `127.0.0.1:80
 An external TLS-terminating reverse proxy (such as Traefik or Caddy on the host) owns the public certificates for `*.lab.mindroom.chat` and forwards plain HTTP to `127.0.0.1:8080`; the Matrix `.well-known` responses advertise `https://` URLs on that assumption.
 Preserve the public Host header and forward `/_matrix/*`, `/_tuwunel/*`, `/.well-known/openid-configuration`, `/.well-known/matrix/client`, and `/.well-known/matrix/server` on the site domain to Caddy.
 For lab Connections, also forward `/connections`, `/connections/*`, `/api/connections`, `/api/connections/*`, and `GET /api/oauth/<provider>/callback` to Caddy; do not expose other lab API routes or OAuth success pages.
-The lab runtime must be able to reach the public HTTPS issuer as well as the browser, because device registration and polling use the advertised issuer URLs.
+The browser must reach the public HTTPS issuer for device approval.
+When the issuer matches `MATRIX_PUBLIC_HOMESERVER`, MindRoom versions that support this setting send device registration and polling requests to `MATRIX_HOMESERVER` on loopback.
+Versions with Matrix device login that predate this setting also need the lab runtime to reach the public HTTPS issuer.
 Do not expose the forwarded HTTP port directly to the internet without a TLS-terminating reverse proxy in front.
 
 ### Version Pinning and Updates
