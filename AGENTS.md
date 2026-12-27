@@ -89,6 +89,7 @@ Expect exit 0. The repo ships empty recipient arrays and placeholder `.age` file
 ## 4. Bootstrap Secrets
 
 Encrypt all secrets non-interactively using the repo-pinned `ragenix`.
+Use `--fresh-install` only before the first boot of a new deployment with no existing lab state, never when restoring secrets or changing recipients for an existing deployment.
 If `OPENAI_API_KEY` is already exported in your environment, it is used directly; otherwise `read -rsp` prompts silently on a TTY (or fails with a clear message if stdin is not a TTY) so the key never enters shell history.
 Plaintext staging requires a filesystem verified as `tmpfs` (`$XDG_RUNTIME_DIR` then `/dev/shm`, failing closed otherwise) and is deleted on subshell exit:
 
@@ -117,7 +118,7 @@ REPO=~/microvm-nixos STATE_DIR=~/.local/state/mindroom-microvm
   SECRETS_TMP="$(umask 077 && mktemp -d "$TMPFS_BASE/mindroom-secrets.XXXXXX")"
   trap 'rm -rf "$SECRETS_TMP"' EXIT
   (umask 077 && printf 'OPENAI_API_KEY=%s\n' "$OPENAI_API_KEY" > "$SECRETS_TMP/agent-integrations.env")
-  nix shell .#ragenix -c ./scripts/bootstrap-secrets.sh --non-interactive --values-dir "$SECRETS_TMP"
+  nix shell .#ragenix -c ./scripts/bootstrap-secrets.sh --non-interactive --fresh-install --values-dir "$SECRETS_TMP"
 )
 ```
 
@@ -136,11 +137,16 @@ Expect `Secrets bootstrapped for host 'mindroom'.` and these encrypted files:
 Notes:
 
 - Supported filenames in `--values-dir` (no `.age` suffix): `agent-integrations.env`, `agent-tooling.env`, `agent-runtime.env`, `lab-runtime.env`, `chat-runtime.env`, `registration-token`. Missing files fall back to `templates/`.
-- The Tuwunel registration token is auto-generated and written to BOTH `registration-token.age` and `MATRIX_REGISTRATION_TOKEN` in `lab-runtime.env.age` so they stay in sync.
+- On first bootstrap, the same Tuwunel registration token goes into `registration-token.age` and `MATRIX_REGISTRATION_TOKEN` in `lab-runtime.env.age`.
+  If recreating only one, stage the original `registration-token` in `--values-dir` or restore the original secret so the two still match.
 - Keep `MATRIX_HOMESERVER=http://127.0.0.1:8008` and `MATRIX_SERVER_NAME=mindroom.lab.mindroom.chat` from the lab template unless you also change [hosts/mindroom/constants.nix](hosts/mindroom/constants.nix).
 - `templates/lab-runtime.env.example` sets `MINDROOM_OWNER_USER_ID=@you:mindroom.lab.mindroom.chat`, which `mindroom config init` reads on first boot to populate `administrators` and `room_defaults` without editing `config.yaml` (change the localpart in `lab-runtime.env` before first boot if you want a different username). agenix provides the runtime env; config init's starter `.env` is removed.
+- Fresh bootstrap generates a `MINDROOM_CREDENTIALS_ENCRYPTION_KEY` in the lab template before encryption, but never if a real `.age` file already exists or you supplied your own `lab-runtime.env` file.
+  If supplying that file or resuming an interrupted first bootstrap, ensure the key is set before the first boot as described in [Matrix Account Sign-In](#matrix-account-sign-in).
 - Upgrading an existing deployment: agenix values now win over any local `.env`; put overrides in the encrypted runtime env (`lab-runtime.env.age` / `chat-runtime.env.age`), add `MINDROOM_OWNER_USER_ID` to `lab-runtime.env.age`, and replace `__MINDROOM_OWNER_USER_ID_FROM_PAIRING__` in `/var/lib/mindroom/lab/config.yaml` once with your YAML-quoted Matrix user ID (for example `"@you:mindroom.lab.mindroom.chat"`).
-- Re-runs keep existing `.age` files and verify their recipients match `secrets.nix`; if a prior attempt encrypted files to stale recipients, delete the listed `.age` files and re-run.
+- Non-interactive re-runs keep existing `.age` files and verify their recipients match `secrets.nix`.
+  Rekey existing secrets if the recipients changed.
+  If recreating secrets, omit `--fresh-install` and restore the original values from your backup.
 
 ## 5. Preflight Check and Build the GC-Rooted Runner
 
@@ -340,7 +346,8 @@ Notes for browser login and TLS:
 
 - When signing in through MindRoom Chat (which defaults to hosted `mindroom.chat`), enter the lab homeserver `https://mindroom.lab.mindroom.chat` (served through your TLS proxy) before logging in.
   The raw forwarded `http://127.0.0.1:8080` is not a homeserver URL: Caddy routes by hostname.
-- Nothing inside this VM terminates TLS. Put a TLS-terminating reverse proxy in front of `127.0.0.1:8080` (see [TLS Model](#tls-model)).
+- The site domain serves Matrix, Tuwunel sign-in, discovery, and (with only the lab runtime enabled) the Connections portal, but never the lab dashboard.
+- Nothing inside this VM terminates TLS, so put a TLS-terminating reverse proxy in front of `127.0.0.1:8080` (see [TLS Model](#tls-model)).
 
 ## 9. Stop, Reboot, and Update
 
@@ -384,7 +391,7 @@ Checkouts with uncommitted local changes are never touched by updates.
 | `tuwunel` | Local Matrix homeserver (MindRoom Tuwunel fork, pinned release binary) | 8008 (loopback) |
 | `caddy` | HTTP reverse proxy / routing for the public hostnames | 80 |
 | `mindroom-chat-ui` | MindRoom Chat web client (built in-guest on first boot) | 8090 (all interfaces; not open in the guest firewall) |
-| `mindroom-lab` | MindRoom agent runtime — local homeserver (optional, default on) | 8765 (loopback; unauthenticated dashboard/API, not proxied) |
+| `mindroom-lab` | MindRoom agent runtime — local homeserver (optional, default on) | 8765 (loopback; only Connections and OAuth callbacks are proxied) |
 | `mindroom-chat` | MindRoom agent runtime — hosted mindroom.chat (optional, default off) | 8766 (loopback; proxied by Caddy when enabled) |
 | `git-checkout-*` | Keep the MindRoom and MindRoom Chat checkouts at the pinned revisions | — |
 
@@ -413,6 +420,24 @@ On first boot, the state directory is also initialized as a Git repo with a deny
 Secrets are only required for runtimes you enable.
 Encrypted secrets and their recipient lists live in `secrets/shared/` and `hosts/mindroom/secrets/` (the repo ships placeholders only), seeded from plaintext templates in `templates/`.
 
+### Matrix Account Sign-In
+
+With `lab.enable = true` and `chat.enable = false`, sign in to MindRoom Chat on the lab homeserver, then go to **Settings → Agents & servers → Advanced → Computer service URL**, enter `https://mindroom.lab.mindroom.chat`, and save.
+Select **Open Connections** on the **Connected accounts** tile, or open `https://mindroom.lab.mindroom.chat/connections/` in your browser.
+When an agent offers `matrix_user`, select **Connect** in **Agents & tools** and approve the device code on the lab homeserver as the same Matrix user.
+The current pins provide the Connections portal but predate the Matrix account controls; those controls require a MindRoom and MindRoom Chat version that support them and an agent configured with `matrix_user`.
+
+Fresh template-based installs get a random key in `lab-runtime.env.age` because the `.env` from `mindroom config init` is removed on first boot.
+The lab unit defaults `MINDROOM_PUBLIC_URL` and `MINDROOM_CONNECTIONS_ALLOWED_ORIGINS` to the HTTPS site and Chat origins respectively; the agenix env files can override them.
+To opt in on an existing install, first plan to migrate or reconnect saved credentials and, if applicable, migrate the egress broker's CA key: enabling encryption makes existing plaintext records unreadable.
+If no key is set, generate a base64-encoded 32-byte random key (`head -c 32 /dev/urandom | base64`) directly into your secret workflow without logging it.
+Set `MINDROOM_CREDENTIALS_ENCRYPTION_KEY` in `hosts/mindroom/secrets/lab-runtime.env.age` with `nix shell .#ragenix -c ragenix --rules hosts/mindroom/secrets/secrets.nix --edit hosts/mindroom/secrets/lab-runtime.env.age` from the repo root, then apply the updated secret.
+Keep the original key if already configured, including when restoring ciphertext or rekeying `.age` files.
+
+The lab dashboard remains reachable locally or over an SSH tunnel to port 8765 without an API key; do not publicly forward that port.
+The public URL changes default OAuth return URLs to the site domain, so OAuth connections started from the tunneled dashboard can fail if the callback host no longer matches the browser's host or the return page is not exposed.
+The lab Connections portal is not served on the site domain when `chat.enable = true`: the chat runtime retains its catch-all on port 8766.
+
 ### Security Model and Hardening
 
 The microVM is the security boundary, and everything inside it is deliberately trusted:
@@ -432,6 +457,9 @@ Treat the VM as expendable, and do not put anything inside it that the agents mu
 
 Caddy binds **port 80 only**, and QEMU only forwards host loopback `127.0.0.1:8080 -> 80` and `127.0.0.1:2222 -> 22`.
 An external TLS-terminating reverse proxy (such as Traefik or Caddy on the host) owns the public certificates for `*.lab.mindroom.chat` and forwards plain HTTP to `127.0.0.1:8080`; the Matrix `.well-known` responses advertise `https://` URLs on that assumption.
+Preserve the public Host header and forward `/_matrix/*`, `/_tuwunel/*`, `/.well-known/openid-configuration`, `/.well-known/matrix/client`, and `/.well-known/matrix/server` on the site domain to Caddy.
+For lab Connections, also forward `/connections`, `/connections/*`, `/api/connections`, `/api/connections/*`, and `GET /api/oauth/<provider>/callback` to Caddy; do not expose other lab API routes or OAuth success pages.
+The lab runtime must be able to reach the public HTTPS issuer as well as the browser, because device registration and polling use the advertised issuer URLs.
 Do not expose the forwarded HTTP port directly to the internet without a TLS-terminating reverse proxy in front.
 
 ### Version Pinning and Updates
@@ -453,7 +481,7 @@ Changing the public domains in `constants.nix` is not enough by itself: `MATRIX_
 
 ### What Was Verified
 
-Verified end-to-end on 2026-11-23 by booting a fresh microVM on an `x86_64-linux` NixOS host with `/dev/kvm`, executing each runbook block above verbatim in a separate fresh shell (with `microvm.forwardPorts` adjusted because `8080`/`2222` were bound on the test host):
+Verified end-to-end on 2026-11-23 by booting a fresh microVM on an `x86_64-linux` NixOS host with `/dev/kvm`, executing each runbook block as it stood then in a separate fresh shell (with `microvm.forwardPorts` adjusted because `8080`/`2222` were bound on the test host):
 
 - Flake evaluation (`nix flake check`), Nix formatting (`nixfmt --check`), `shellcheck`, and `microvm.storeOnDisk = true` evaluation (with the `ro-store` share removed)
 - Private state directory creation outside the git work tree, git work-tree guards, `0700`/`0600` permissions, tmpfs-only non-interactive secret bootstrap, and first-boot `agenix` decryption

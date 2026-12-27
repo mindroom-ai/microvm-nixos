@@ -18,4 +18,9 @@ in
     };
   };
 
+  # systemd's EnvironmentFile values override these deployment defaults.
+  systemd.services.mindroom-lab.environment = lib.mkIf cfg.lab.enable {
+    MINDROOM_PUBLIC_URL = "https://${constants.siteDomain}";
+    MINDROOM_CONNECTIONS_ALLOWED_ORIGINS = builtins.toJSON [ "https://${constants.publicChatDomain}" ];
+  };
 }
