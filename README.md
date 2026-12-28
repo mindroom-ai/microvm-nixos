@@ -48,6 +48,11 @@ The guest also includes Docker, Incus, distrobox, and CLI dev tools for the oper
 - **Security boundary:** The microVM is the sandbox — agents run as the operator user with full passwordless root (`sudo`) and Docker/Incus access inside it by design, so treat the VM as expendable. Default SLIRP networking and the read-only host `/nix/store` share have host-isolation caveats; see [Security Model and Hardening](AGENTS.md#security-model-and-hardening) for hardening options.
 - **Version-controlled setup from `mindroom config init`:** First boot generates `config.yaml` directly from `mindroom config init --no-input --matrix-server self-hosted --provider openai` (filling the owner from `MINDROOM_OWNER_USER_ID`), initializes `/var/lib/mindroom/lab` (`config.yaml` and agent workspaces) as a Git repo with a deny-by-default `.gitignore`, and instructs the agent to commit every setup change.
 - **HTTPS / TLS:** Caddy listens on plain HTTP port 80 only; put a TLS-terminating reverse proxy in front before exposing publicly (see [TLS Model](AGENTS.md#tls-model)).
+- **Matrix account sign-in:** Fresh installs enable native Tuwunel sign-in and bootstrap credential encryption.
+  If only the lab runtime is enabled, set Chat's **Computer service URL** to `https://mindroom.lab.mindroom.chat` in Settings and select **Open Connections**.
+  In lab-only mode, OAuth callback and success pages stay public for Connections, while authorize and reset links redirect to the local dashboard.
+  The Matrix account controls need compatible MindRoom and Chat versions and an agent with `matrix_user`; the current pins predate those controls.
+  Existing installs must opt in without losing access to plaintext credentials; see [Matrix Account Sign-In](AGENTS.md#matrix-account-sign-in) for the migration warning and [TLS Model](AGENTS.md#tls-model) for the routes the TLS proxy must reach.
 - **Updates:** Pinned versions update daily via GitHub Actions; `git pull`, rebuilding the runner, and restarting applies them while leaving local checkout edits untouched (see [Version Pinning and Updates](AGENTS.md#version-pinning-and-updates)).
 - **Looking for LXC instead?** See [mindroom-ai/lxc-nixos](https://github.com/mindroom-ai/lxc-nixos) to deploy the same stack in an Incus LXC container.
 
