@@ -6,20 +6,37 @@ let
     publicSiteDomain
     ;
   inherit (config.mindroom.runtime) lab chat;
+
+  # Sign-in codes can reach queries and redirect or referrer headers on either domain.
+  redactSignIn = ''
+    format filter {
+      wrap json
+      fields {
+        request>uri regexp "[?].*$" ""
+        request>headers>Referer delete
+        resp_headers>Location delete
+      }
+    }
+  '';
+  accessLog = host: ''
+    output file ${config.services.caddy.logDir}/access-${host}.log
+    ${redactSignIn}
+  '';
 in
 {
   services.caddy = {
     enable = true;
+    logFormat = ''
+      level ERROR
+      ${redactSignIn}
+    '';
     virtualHosts = {
       # All virtual hosts bind :80 on purpose: an external reverse proxy
       # terminates TLS for the public hostnames and forwards plain HTTP to
       # the host loopback port forwarded to this VM.
       "${publicSiteDomain}:80" = {
+        logFormat = accessLog "${publicSiteDomain}:80";
         extraConfig = ''
-          # These OAuth URLs can carry codes, state, or link tokens in the query.
-          @oauth_browser_urls vars_regexp {http.request.uri.path} ^/api/oauth/[a-zA-Z0-9:_-]+/(authorize|reset|callback|success)$
-          log_skip @oauth_browser_urls
-
           route {
             # Served even though federation is disabled in Tuwunel; harmless,
             # and correct if federation is ever turned on.
@@ -107,6 +124,7 @@ in
       };
 
       "${publicChatDomain}:80" = {
+        logFormat = accessLog "${publicChatDomain}:80";
         extraConfig = ''
           reverse_proxy 127.0.0.1:8090
         '';
